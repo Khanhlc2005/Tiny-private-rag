@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 import httpx
 import pytest
 
@@ -52,6 +54,48 @@ def test_stream_chat_raises_runtime_error_when_server_down(client):
     client.base_url = "http://localhost:1"
     with pytest.raises(RuntimeError, match="Không thể kết nối"):
         list(client.stream_chat(CONSTRAINED_MESSAGES))
+
+
+def _fake_stream(monkeypatch, lines, error=None):
+    """Thay httpx.stream bằng luồng giả: trả các dòng, sau đó raise error nếu có."""
+
+    class FakeResponse:
+        is_error = False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self):
+            yield from lines
+            if error:
+                raise error
+
+    @contextmanager
+    def fake_stream(*args, **kwargs):
+        yield FakeResponse()
+
+    monkeypatch.setattr(httpx, "stream", fake_stream)
+
+
+@pytest.mark.parametrize(
+    ("last_line", "error", "match"),
+    [
+        ('{"error": "model runner đã dừng"}', None, "model runner đã dừng"),
+        (None, httpx.RemoteProtocolError("mất kết nối"), "mất kết nối"),
+    ],
+)
+def test_stream_chat_raises_runtime_error_mid_stream(
+    client, monkeypatch, last_line, error, match
+):
+    lines = ['{"message": {"content": "Xin"}}']
+    if last_line:
+        lines.append(last_line)
+    _fake_stream(monkeypatch, lines, error)
+
+    stream = client.stream_chat(CONSTRAINED_MESSAGES)
+    assert next(stream) == "Xin"
+    with pytest.raises(RuntimeError, match=match):
+        next(stream)
 
 
 # ---------- Integration test (cần Ollama đang chạy) ----------
