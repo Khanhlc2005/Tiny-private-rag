@@ -34,5 +34,5 @@ Thumbs.db
 
 # Jupyter
 .ipynb_checkpoints/
-# Local scripts
-scripts/
+# Script đo thử, chỉ dùng trên máy cá nhân
+scripts/measure_context.py

@@ -106,6 +106,13 @@ class OllamaClient:
                             f"Không thể parse JSON chunk từ Ollama: {line}"
                         ) from exc
 
+                    # Lỗi giữa luồng: status đã là 200, Ollama gửi dòng {"error": ...}
+                    if "error" in data:
+                        raise RuntimeError(
+                            "Ollama báo lỗi khi đang sinh câu trả lời: "
+                            f"{data['error']}"
+                        )
+
                     content = data.get("message", {}).get("content", "")
 
                     if content:
@@ -126,4 +133,10 @@ class OllamaClient:
             raise RuntimeError(
                 f"Ollama trả về HTTP {exc.response.status_code}: "
                 f"{exc.response.text}"
+            ) from exc
+
+        # Lỗi mạng còn lại, ví dụ mất kết nối giữa chừng
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"Lỗi kết nối tới Ollama khi đang streaming: {exc}"
             ) from exc
