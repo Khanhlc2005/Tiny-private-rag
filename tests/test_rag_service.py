@@ -12,7 +12,12 @@ import pytest
 from app.core.config import settings
 from app.rag.prompt import NO_ANSWER
 from app.retrieval.hybrid import RetrievedChunk
-from app.services.rag_service import Citation, RAGError, RAGService
+from app.services.rag_service import (
+    TRUNCATED_NOTICE,
+    Citation,
+    RAGError,
+    RAGService,
+)
 
 
 def _chunk(text: str, source: str = "file1.pdf", page: int = 1):
@@ -39,20 +44,30 @@ class FakeRetriever:
 
 
 class FakeLLM:
-    def __init__(self, tokens=("Câu ", "trả lời [1]"), error: Exception | None = None):
+    def __init__(
+        self,
+        tokens=("Câu ", "trả lời [1]"),
+        error: Exception | None = None,
+        truncated: bool = False,
+    ):
+        self.truncated = truncated
         self.tokens = list(tokens)
         self.error = error
         self.calls: list[list] = []
 
-    def chat(self, messages):
+    def chat(self, messages, *, on_truncated=None):
         self.calls.append(messages)
         if self.error:
             raise self.error
+        if self.truncated and on_truncated:
+            on_truncated()
         return "".join(self.tokens)
 
-    def stream_chat(self, messages):
+    def stream_chat(self, messages, *, on_truncated=None):
         self.calls.append(messages)
         yield from self.tokens
+        if self.truncated and on_truncated:
+            on_truncated()
         # Lỗi sau các token: mô phỏng lỗi giữa luồng
         if self.error:
             raise self.error
@@ -100,18 +115,58 @@ def test_no_chunks_does_not_call_llm(caplog):
     assert "RAG_MAX_CONTEXT_CHARS" not in caplog.text
 
 
-def test_first_chunk_over_limit_does_not_call_llm_and_warns(
-    chunks, monkeypatch, caplog
-):
+def test_first_chunk_over_limit_raises_config_error(chunks, monkeypatch):
     monkeypatch.setattr(settings, "rag_max_context_chars", 10)
     llm = FakeLLM()
+    service = RAGService(FakeRetriever(chunks), llm)
 
-    with caplog.at_level(logging.WARNING):
-        result = RAGService(FakeRetriever(chunks), llm).answer("q")
-
-    assert (result.answer, result.sources) == (NO_ANSWER, [])
+    for call in (lambda: service.answer("q"), lambda: next(service.stream_answer("q"))):
+        with pytest.raises(RAGError, match="RAG_MAX_CONTEXT_CHARS"):
+            call()
     assert llm.calls == []
-    assert "RAG_MAX_CONTEXT_CHARS" in caplog.text
+
+
+def test_truncated_answer_gets_notice(chunks):
+    service = RAGService(FakeRetriever(chunks), FakeLLM(truncated=True))
+
+    assert service.answer("q").answer.endswith(TRUNCATED_NOTICE)
+    assert list(service.stream_answer("q"))[-1] == TRUNCATED_NOTICE
+
+
+def test_complete_answer_has_no_notice(chunks):
+    service = RAGService(FakeRetriever(chunks), FakeLLM())
+
+    assert TRUNCATED_NOTICE not in service.answer("q").answer
+    assert TRUNCATED_NOTICE not in list(service.stream_answer("q"))
+
+
+def test_failed_step_is_not_logged_as_done(chunks, caplog):
+    service = RAGService(FakeRetriever(chunks), FakeLLM(error=RuntimeError("hỏng")))
+
+    with caplog.at_level(logging.INFO), pytest.raises(RAGError):
+        service.answer("q")
+
+    assert "retrieve xong" in caplog.text
+    assert "generate xong" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("models", "skipped"),
+    [([], True), (["khac:1b"], True), ([settings.ollama_model], False)],
+)
+def test_integration_skips_when_model_not_pulled(monkeypatch, models, skipped):
+    data = {"models": [{"name": name} for name in models]}
+
+    def fake_get(url, timeout):
+        return httpx.Response(200, json=data, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+
+    if skipped:
+        with pytest.raises(pytest.skip.Exception, match="ollama pull"):
+            _require_ollama_model()
+    else:
+        _require_ollama_model()
 
 
 def test_stream_yields_sources_before_first_token(chunks):
@@ -179,12 +234,24 @@ CASES = [
 ]
 
 
-@pytest.fixture(scope="module")
-def real_service(qdrant_available):
+def _require_ollama_model() -> None:
+    """Skip nếu Ollama không chạy hoặc chưa pull model đã cấu hình."""
     try:
-        httpx.get(f"{settings.ollama_base_url}/api/version", timeout=2.0)
+        response = httpx.get(f"{settings.ollama_base_url}/api/tags", timeout=2.0)
+        response.raise_for_status()
     except httpx.HTTPError:
         pytest.skip("Ollama server không chạy, bỏ qua integration test")
+
+    model = settings.ollama_model
+    # Tên không ghi tag thì Ollama hiểu là :latest
+    wanted = model if ":" in model else f"{model}:latest"
+    if wanted not in {m["name"] for m in response.json().get("models", [])}:
+        pytest.skip(f"Chưa có model, hãy chạy: ollama pull {model}")
+
+
+@pytest.fixture(scope="module")
+def real_service(qdrant_available):
+    _require_ollama_model()
     pytest.importorskip("FlagEmbedding")
 
     from app.vectorstore.qdrant_store import QdrantStore
