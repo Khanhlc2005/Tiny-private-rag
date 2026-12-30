@@ -6,16 +6,16 @@ Hệ thống RAG (Retrieval-Augmented Generation) chạy **local/offline** — k
 
 Dự án xây dựng một pipeline RAG nhỏ gọn trên máy cá nhân: đọc PDF, lập chỉ mục vào vector database, truy xuất đoạn liên quan và để LLM local sinh câu trả lời.
 
-Trạng thái hiện tại (sau Week 2):
+Trạng thái hiện tại:
 
-- **Đã có**: nạp PDF (parse → chunk → embed → Qdrant) và tìm đoạn liên quan bằng hybrid search (dense + sparse, RRF).
-- **Chưa có**: ghép kết quả truy xuất vào prompt để LLM trả lời, API FastAPI, giao diện. `OllamaClient` đã có nhưng chưa nối vào pipeline.
+- **Đã có**: nạp PDF (parse → chunk → embed → Qdrant), tìm đoạn liên quan bằng hybrid search (dense + sparse, RRF) và hỏi đáp kèm nguồn trích dẫn qua CLI.
+- **Chưa có**: API FastAPI, giao diện.
 
 ## Tech Stack
 
 | Thành phần    | Công nghệ                                        | Trạng thái                           |
 | ------------- | ------------------------------------------------ | ------------------------------------ |
-| LLM           | `gemma4:e2b-it-qat` qua Ollama (`--think=false`) | Đã có client (chưa nối vào pipeline) |
+| LLM           | `gemma4:e2b-it-qat` qua Ollama (`--think=false`) | Đã có                                |
 | PDF parser    | PyMuPDF                                          | Đã có                                |
 | Chunking      | `langchain-text-splitters`                       | Đã có                                |
 | Embedding     | BAAI/bge-m3 (dense + sparse)                     | Đã có                                |
@@ -54,6 +54,7 @@ Biến môi trường trong `.env` (bỏ trống thì dùng giá trị mặc đ�
 | `OLLAMA_BASE_URL`       | `http://localhost:11434` | Địa chỉ Ollama server                           |
 | `OLLAMA_MODEL`          | `gemma4:e2b-it-qat`      | Model sinh câu trả lời                          |
 | `OLLAMA_NUM_PREDICT`    | `512`                    | Số token tối đa mỗi lần sinh                    |
+| `OLLAMA_NUM_CTX`        | `4096`                   | Cửa sổ ngữ cảnh (token), gồm prompt và câu trả lời |
 | `QDRANT_URL`            | `http://localhost:6333`  | Địa chỉ Qdrant                                  |
 | `QDRANT_COLLECTION`     | `tiny_rag_chunks`        | Tên collection chứa chunk                       |
 | `CHUNK_SIZE`            | `800`                    | Kích thước tối đa mỗi chunk (ký tự)             |
@@ -127,6 +128,16 @@ Payload mỗi point: `source_file`, `page`, `chunk_id` (`<source_file>:<page>:<c
 
 Nhánh sparse là _lexical weights_ do BGE-M3 học (learned sparse), **không phải BM25 thuần**. Điểm hybrid là điểm RRF.
 
+## Hỏi đáp
+
+`RAGService` (`app/services/rag_service.py`) truy xuất, dựng prompt rồi gọi LLM. Cần Qdrant và Ollama đang chạy, đã nạp tài liệu.
+
+```bash
+python -m scripts.ask "Một tín chỉ bằng bao nhiêu tiết?"   # thêm --stream, --source <tên file>
+```
+
+Khi tăng `RAG_MAX_CONTEXT_CHARS` hoặc `RETRIEVAL_TOP_K`, hãy tăng cả `OLLAMA_NUM_CTX`: prompt vượt cửa sổ ngữ cảnh có thể bị Ollama cắt mà không báo lỗi.
+
 ## Project Structure
 
 ```
@@ -141,6 +152,8 @@ Nhánh sparse là _lexical weights_ do BGE-M3 học (learned sparse), **không p
 │   ├── vectorstore/qdrant_store.py    # QdrantStore: collection, upsert, xóa theo file
 │   ├── retrieval/hybrid.py            # HybridRetriever (dense + sparse, RRF)
 │   ├── services/ingestion_service.py  # ingest_pdf: parse -> chunk -> embed -> Qdrant
+│   ├── services/rag_service.py        # RAGService: retrieve -> prompt -> LLM
+│   ├── rag/prompt.py                  # system prompt, context, trích dẫn
 │   ├── llm/ollama_client.py           # OllamaClient
 │   └── routers/                       # (chưa có endpoint)
 ├── tests/                             # pytest

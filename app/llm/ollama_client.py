@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from typing import Literal, TypedDict
 
 import httpx
@@ -15,7 +16,12 @@ class OllamaClient:
         self.base_url = settings.ollama_base_url
         self.model = settings.ollama_model
 
-    def chat(self, messages: list[Message]):
+    def chat(
+        self,
+        messages: list[Message],
+        *,
+        on_truncated: Callable[[], None] | None = None,
+    ):
         url = f"{self.base_url}/api/chat"
 
         payload = {
@@ -24,7 +30,8 @@ class OllamaClient:
             "think": False,
             "stream": False,
             "options": {
-                "num_predict": settings.ollama_num_predict
+                "num_predict": settings.ollama_num_predict,
+                "num_ctx": settings.ollama_num_ctx,
             }
         }
 
@@ -45,6 +52,10 @@ class OllamaClient:
                 raise RuntimeError(
                     "Ollama response không chứa message.content"
                 )
+
+            # done_reason "length": bị cắt do chạm num_predict hoặc hết num_ctx
+            if data.get("done_reason") == "length" and on_truncated:
+                on_truncated()
 
             return content
 
@@ -70,7 +81,12 @@ class OllamaClient:
                 "Không thể parse JSON response từ Ollama."
             ) from exc
 
-    def stream_chat(self, messages: list[Message]):
+    def stream_chat(
+        self,
+        messages: list[Message],
+        *,
+        on_truncated: Callable[[], None] | None = None,
+    ):
         url = f"{self.base_url}/api/chat"
         
         payload = {
@@ -79,7 +95,8 @@ class OllamaClient:
             "think": False,
             "stream": True,
             "options": {
-                "num_predict": settings.ollama_num_predict
+                "num_predict": settings.ollama_num_predict,
+                "num_ctx": settings.ollama_num_ctx,
             }
         }
 
@@ -117,6 +134,9 @@ class OllamaClient:
 
                     if content:
                         yield content
+
+                    if data.get("done_reason") == "length" and on_truncated:
+                        on_truncated()
 
         except httpx.ConnectError as exc:
             raise RuntimeError(

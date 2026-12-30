@@ -98,6 +98,74 @@ def test_stream_chat_raises_runtime_error_mid_stream(
         next(stream)
 
 
+def _fake_post(monkeypatch, data) -> dict:
+    """Thay httpx.post, trả về dict ghi lại payload đã gửi."""
+    sent: dict = {}
+
+    def fake_post(url, json, timeout):
+        sent.update(json)
+        return httpx.Response(200, json=data, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    return sent
+
+
+def test_chat_sends_num_ctx(client, monkeypatch):
+    monkeypatch.setattr(settings, "ollama_num_ctx", 1234)
+    sent = _fake_post(monkeypatch, {"message": {"content": "ok"}})
+
+    client.chat(CONSTRAINED_MESSAGES)
+
+    assert sent["options"]["num_ctx"] == 1234
+
+
+def test_stream_chat_sends_num_ctx(client, monkeypatch):
+    sent: dict = {}
+
+    @contextmanager
+    def fake_stream(method, url, json, timeout):
+        sent.update(json)
+        yield httpx.Response(200, content=b"", request=httpx.Request(method, url))
+
+    monkeypatch.setattr(settings, "ollama_num_ctx", 1234)
+    monkeypatch.setattr(httpx, "stream", fake_stream)
+
+    list(client.stream_chat(CONSTRAINED_MESSAGES))
+
+    assert sent["options"]["num_ctx"] == 1234
+
+
+@pytest.mark.parametrize(("reason", "expected"), [("length", [True]), ("stop", [])])
+def test_chat_reports_truncation(client, monkeypatch, reason, expected):
+    _fake_post(monkeypatch, {"message": {"content": "ok"}, "done_reason": reason})
+    calls = []
+
+    client.chat(CONSTRAINED_MESSAGES, on_truncated=lambda: calls.append(True))
+
+    assert calls == expected
+
+
+@pytest.mark.parametrize(("reason", "expected"), [("length", [True]), ("stop", [])])
+def test_stream_chat_reports_truncation(client, monkeypatch, reason, expected):
+    _fake_stream(
+        monkeypatch,
+        [
+            '{"message": {"content": "Xin"}}',
+            f'{{"done": true, "done_reason": "{reason}"}}',
+        ],
+    )
+    calls = []
+
+    tokens = list(
+        client.stream_chat(
+            CONSTRAINED_MESSAGES, on_truncated=lambda: calls.append(True)
+        )
+    )
+
+    assert tokens == ["Xin"]
+    assert calls == expected
+
+
 # ---------- Integration test (cần Ollama đang chạy) ----------
 
 @pytest.mark.integration
