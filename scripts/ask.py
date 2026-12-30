@@ -8,7 +8,12 @@ import argparse
 import logging
 import sys
 
+from app.rag.prompt import NO_ANSWER
 from app.services.rag_service import Citation, RAGService
+
+REFUSAL_NOTE = (
+    "(Các nguồn ở trên chỉ là đoạn đã đưa vào prompt, không chứa câu trả lời.)"
+)
 
 
 def print_sources(sources: list[Citation]) -> None:
@@ -40,13 +45,19 @@ def main() -> int:
             sources = next(events)
             print_sources(sources)
             print("\nTrả lời:")
+            answer = ""
             for token in events:
+                answer += token
                 print(token, end="", flush=True)
             print()
+            # Nguồn đã in trước khi biết câu trả lời nên chỉ có thể chú thích
+            if sources and answer.strip() == NO_ANSWER:
+                print(REFUSAL_NOTE)
         else:
             result = service.answer(args.question, source_file=args.source)
             print(f"\nTrả lời:\n{result.answer}")
-            print_sources(result.sources)
+            if result.answer.strip() != NO_ANSWER:
+                print_sources(result.sources)
     except RuntimeError as exc:
         print(f"Lỗi: {exc}", file=sys.stderr)
         return 1

@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "gemma4:e2b-it-qat"
     ollama_num_predict: int = 512
+    ollama_num_ctx: int = 4096
 
     qdrant_url: str = "http://localhost:6333"
     qdrant_collection: str = "tiny_rag_chunks"

@@ -2,7 +2,7 @@
 
 import logging
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from typing import Protocol
 
@@ -17,6 +17,9 @@ logger = logging.getLogger(__name__)
 
 RETRIEVE_ERROR = "Lỗi ở khâu truy xuất tài liệu"
 GENERATE_ERROR = "Lỗi ở khâu sinh câu trả lời"
+TRUNCATED_NOTICE = (
+    "\n\n(Lưu ý: câu trả lời bị cắt giữa chừng vì chạm giới hạn số token.)"
+)
 
 
 class RAGError(RuntimeError):
@@ -43,17 +46,26 @@ class Retriever(Protocol):
 
 
 class LLMClient(Protocol):
-    def chat(self, messages: list[Message]) -> str: ...
-    def stream_chat(self, messages: list[Message]) -> Iterator[str]: ...
+    def chat(
+        self,
+        messages: list[Message],
+        *,
+        on_truncated: Callable[[], None] | None = None,
+    ) -> str: ...
+    def stream_chat(
+        self,
+        messages: list[Message],
+        *,
+        on_truncated: Callable[[], None] | None = None,
+    ) -> Iterator[str]: ...
 
 
 @contextmanager
 def _timed(step: str) -> Generator[None]:
     start = time.perf_counter()
-    try:
-        yield
-    finally:
-        logger.info("%s xong trong %.2fs", step, time.perf_counter() - start)
+    yield
+    # Bước lỗi thì không tới được đây nên không bị log là "xong"
+    logger.info("%s xong trong %.2fs", step, time.perf_counter() - start)
 
 
 class RAGService:
@@ -70,12 +82,18 @@ class RAGService:
         if not sources:
             return RAGAnswer(answer=NO_ANSWER, sources=[])
 
+        truncated: list[bool] = []
         try:
             with _timed("generate"):
-                text = self.llm.chat(messages)
+                text = self.llm.chat(
+                    messages, on_truncated=lambda: truncated.append(True)
+                )
         except Exception as exc:
             raise RAGError(f"{GENERATE_ERROR}: {exc}") from exc
 
+        if truncated:
+            logger.warning(TRUNCATED_NOTICE.strip())
+            text += TRUNCATED_NOTICE
         return RAGAnswer(answer=text, sources=sources)
 
     def stream_answer(
@@ -92,10 +110,13 @@ class RAGService:
             return
 
         has_token = False
+        truncated: list[bool] = []
         try:
             # Thời gian generate tính cả lúc bên nhận xử lý từng token
             with _timed("generate"):
-                for token in self.llm.stream_chat(messages):
+                for token in self.llm.stream_chat(
+                    messages, on_truncated=lambda: truncated.append(True)
+                ):
                     has_token = True
                     yield token
         except Exception as exc:
@@ -103,6 +124,9 @@ class RAGService:
 
         if not has_token:
             raise RAGError(f"{GENERATE_ERROR}: LLM không trả về nội dung nào.")
+        if truncated:
+            logger.warning(TRUNCATED_NOTICE.strip())
+            yield TRUNCATED_NOTICE
 
     def _prepare(
         self, question: str, source_file: str | None
@@ -117,10 +141,10 @@ class RAGService:
         max_chars = settings.rag_max_context_chars
         selected = select_chunks(chunks, max_chars)
         if chunks and not selected:
-            logger.warning(
-                "Chunk hạng 1 dài hơn RAG_MAX_CONTEXT_CHARS=%d nên không có tài liệu "
-                "nào vào prompt. Hãy tăng RAG_MAX_CONTEXT_CHARS.",
-                max_chars,
+            raise RAGError(
+                f"Lỗi cấu hình: đoạn tài liệu hạng 1 dài hơn "
+                f"RAG_MAX_CONTEXT_CHARS={max_chars}. Hãy tăng RAG_MAX_CONTEXT_CHARS "
+                "(và OLLAMA_NUM_CTX nếu cần) hoặc giảm CHUNK_SIZE rồi nạp lại tài liệu."
             )
 
         sources = [Citation(**chunk.model_dump()) for chunk in selected]
